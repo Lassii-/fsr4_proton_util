@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 
+# FSR4 Proton Util
 # logic: Detects CPU Level, Scrapes AMD DLL, fetches Proton,
-#        and patches code using dynamic user home paths.
+#        uses a robust dictionary-injection and verifies file accessibility.
 
 # --- Configuration ---
 PRO_REPO="CachyOS/proton-cachyos"
@@ -20,7 +21,7 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────
-# Helper: CPU Microarchitecture Level Detection & Display
+# Helper: CPU Microarchitecture Level Detection
 # ─────────────────────────────────────────────────────────────────────────
 get_cpu_level() {
     local flags=$(grep -m1 "flags" /proc/cpuinfo)
@@ -99,6 +100,7 @@ fetch_dll() {
     local picked=$(find "$tmp_extract" -name "amdxcffx64.dll" | head -n 1)
     if [[ -n "$picked" ]]; then
         cp -v "$picked" "$FSR_DLL"
+        chmod 644 "$FSR_DLL"
         echo "[AMD] DLL stashed: $FSR_DLL"
         rm -rf "$tmp_extract"
     else
@@ -110,56 +112,61 @@ fetch_dll() {
 # Logic: Proton Rebuild & Patch
 # ─────────────────────────────────────────────────────────────────────────
 rebuild_proton() {
+    # 1. Verification & Permission Check
     if [[ ! -f "$FSR_DLL" ]]; then
         echo "[ERROR] DLL is missing at $FSR_DLL. Run --fetch-dll first."
         return 1
     fi
 
+    if [[ ! -r "$FSR_DLL" ]]; then
+        echo "[PERMISSIONS] DLL is not readable. Attempting fix..."
+        chmod 644 "$FSR_DLL" || { echo "[ERROR] Failed to fix permissions."; return 1; }
+    fi
+
+    # 2. Hardware Detection
     IFS='|' read -r cpu_lv cpu_msg < <(get_cpu_level)
     echo "[DISPLAY] Probing Hardware Capabilities:"
     echo "  [FLAGS] $cpu_msg"
     echo "[CPU] Target: x86-64-$cpu_lv"
 
+    # 3. Proton Download
     echo "[PROTON] Checking GitHub for latest Proton-CachyOS $cpu_lv..."
     local json=$(curl -s "https://api.github.com/repos/$PRO_REPO/releases/latest")
     local asset_url=$(echo "$json" | jq -r --arg LV "$cpu_lv" '.assets[] | select(.name | contains($LV) and contains("slr") and endswith(".tar.xz")) | .browser_download_url' | head -n 1)
 
-    [[ -z "$asset_url" || "$asset_url" == "null" ]] && { echo "[ERROR] No valid $cpu_lv asset found."; return 1; }
+    [[ -z "$asset_url" || "$asset_url" == "null" ]] && { echo "[ERROR] No valid asset found."; return 1; }
 
-    local filename="${asset_url##*/}"
-    local folder="${filename%.tar.xz}"
+    local filename="${asset_url##*/}"; local folder="${filename%.tar.xz}"
 
     if [[ ! -d "$CTD/$folder" ]]; then
         echo "[PROTON] Downloading: $filename"
-        local tmp_archive="/tmp/$filename"
-        curl -L -f "$asset_url" -o "$tmp_archive" || { echo "[ERROR] Download failed."; return 1; }
-
-        if ! file "$tmp_archive" | grep -q "XZ compressed data"; then
-            echo "[ERROR] Invalid archive."; rm "$tmp_archive"; return 1
-        fi
-
-        echo "[PROTON] Extracting..."
-        tar -xf "$tmp_archive" -C "$CTD" || { echo "[ERROR] Extraction failed."; rm "$tmp_archive"; return 1; }
-        rm "$tmp_archive"
+        curl -L -f "$asset_url" -o "/tmp/proton.tar.xz"
+        tar -xf "/tmp/proton.tar.xz" -C "$CTD"
+        rm "/tmp/proton.tar.xz"
     fi
 
     local dst="$CTD/$folder-fsr4"
     echo "[BUILD] Syncing clone: $(basename "$dst")"
     rm -rf "$dst" && cp -a "$CTD/$folder" "$dst"
 
-    echo "[PATCH] Injecting 'local' FSR4 override..."
+    # 4. Patch Injection
+    echo "[PATCH] Deep-patching upscalers.py..."
     python3 - <<EOF
 import re
 from pathlib import Path
-dst = Path("$dst")
-up = dst / "protonfixes" / "upscalers.py"
-if up.exists():
-    c = up.read_text()
-    if '"local":' not in c:
-        entry = '        "local": {"version": "$FSR_DLL", "download_url": "local://$FSR_DLL", "md5_hash": None, "local_path_env": "PROTON_FSR4_LOCAL"},\n'
-        c = re.sub(r"(__fsr4_dlls\s*=\s*\{.*?\n)", r"\1" + entry, c, flags=re.S)
-        up.write_text(c)
-vdf = dst / "compatibilitytool.vdf"
+p = Path("$dst/protonfixes/upscalers.py")
+if p.exists():
+    content = p.read_text()
+
+    # Force 'local' entry into dictionary start
+    entry = '        "local": {"version": "local_build", "download_url": "local://$FSR_DLL", "md5_hash": None, "local_path_env": "PROTON_FSR4_LOCAL"},'
+
+    if '"local":' not in content:
+        content = re.sub(r'(__fsr4_dlls\s*=\s*\{)', r'\1\n' + entry, content)
+        p.write_text(content)
+        print("[PATCH] Dictionary update successful.")
+
+vdf = Path("$dst/compatibilitytool.vdf")
 if vdf.exists():
     v = vdf.read_text().replace("$folder", "$(basename "$dst")")
     v = re.sub(r'("display_name"\s*")([^"]*)(")', r'\1\2 [FSR4 Local]\3', v)
@@ -168,8 +175,9 @@ EOF
 
     cleanup_system "$folder"
 
-    echo -e "\n[SUCCESS] Build complete for $folder + FSR4 ($cpu_lv)."
-    echo "[INFO] Steam Launch Option: PROTON_FSR4_UPGRADE=local %command%"
+    echo -e "\n[SUCCESS] Build complete for $folder ($cpu_lv)."
+    echo "[INFO] Steam Selection: [FSR4 Local] $(basename "$dst")"
+    echo "[INFO] Launch Options: PROTON_FSR4_UPGRADE=local %command%"
 }
 
 # --- Main Entry ---
