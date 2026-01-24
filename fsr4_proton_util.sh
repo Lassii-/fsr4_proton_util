@@ -2,7 +2,7 @@
 
 # FSR4 Proton Util
 # logic: Detects CPU Level, Scrapes AMD DLL, fetches Proton,
-#        uses a robust dictionary-injection and verifies file accessibility.
+#        and injects PYTHON code to force-copy the DLL while preserving version names.
 
 # --- Configuration ---
 PRO_REPO="CachyOS/proton-cachyos"
@@ -55,7 +55,8 @@ cleanup_system() {
     local current_build_folder="$1"
     [[ -z "$current_build_folder" ]] && return
 
-    local active_fsr_clone="${current_build_folder}-fsr4"
+    # Matches the new suffix format
+    local active_fsr_clone="${current_build_folder}-forced-fsr4"
 
     echo "[CLEANUP] Performing deep purge of legacy builds..."
     for d in "$CTD"/proton-cachyos-*; do
@@ -109,27 +110,23 @@ fetch_dll() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────
-# Logic: Proton Rebuild & Patch
+# Logic: Proton Rebuild & PYTHON RUNTIME INJECTION
 # ─────────────────────────────────────────────────────────────────────────
 rebuild_proton() {
-    # 1. Verification & Permission Check
     if [[ ! -f "$FSR_DLL" ]]; then
         echo "[ERROR] DLL is missing at $FSR_DLL. Run --fetch-dll first."
         return 1
     fi
-
     if [[ ! -r "$FSR_DLL" ]]; then
         echo "[PERMISSIONS] DLL is not readable. Attempting fix..."
         chmod 644 "$FSR_DLL" || { echo "[ERROR] Failed to fix permissions."; return 1; }
     fi
 
-    # 2. Hardware Detection
     IFS='|' read -r cpu_lv cpu_msg < <(get_cpu_level)
     echo "[DISPLAY] Probing Hardware Capabilities:"
     echo "  [FLAGS] $cpu_msg"
     echo "[CPU] Target: x86-64-$cpu_lv"
 
-    # 3. Proton Download
     echo "[PROTON] Checking GitHub for latest Proton-CachyOS $cpu_lv..."
     local json=$(curl -s "https://api.github.com/repos/$PRO_REPO/releases/latest")
     local asset_url=$(echo "$json" | jq -r --arg LV "$cpu_lv" '.assets[] | select(.name | contains($LV) and contains("slr") and endswith(".tar.xz")) | .browser_download_url' | head -n 1)
@@ -145,39 +142,52 @@ rebuild_proton() {
         rm "/tmp/proton.tar.xz"
     fi
 
-    local dst="$CTD/$folder-fsr4"
+    # Create distinct folder name: preserves original version + appends suffix
+    local dst="$CTD/$folder-forced-fsr4"
     echo "[BUILD] Syncing clone: $(basename "$dst")"
     rm -rf "$dst" && cp -a "$CTD/$folder" "$dst"
 
-    # 4. Patch Injection
-    echo "[PATCH] Deep-patching upscalers.py..."
-    python3 - <<EOF
-import re
-from pathlib import Path
-p = Path("$dst/protonfixes/upscalers.py")
-if p.exists():
-    content = p.read_text()
+    # 4. PYTHON INJECTION via user_settings.py
+    echo "[PATCH] Injecting Python Runtime Copy command..."
+    cat > "$dst/user_settings.py" <<EOF
+import os
+import shutil
+import sys
 
-    # Force 'local' entry into dictionary start
-    entry = '        "local": {"version": "local_build", "download_url": "local://$FSR_DLL", "md5_hash": None, "local_path_env": "PROTON_FSR4_LOCAL"},'
+# [FSR4-AUTO-INJECTOR]
+try:
+    fsr_dll_source = r"$FSR_DLL"
+    compat_data = os.environ.get("STEAM_COMPAT_DATA_PATH")
 
-    if '"local":' not in content:
-        content = re.sub(r'(__fsr4_dlls\s*=\s*\{)', r'\1\n' + entry, content)
-        p.write_text(content)
-        print("[PATCH] Dictionary update successful.")
+    if compat_data and os.path.exists(fsr_dll_source):
+        target_dir = os.path.join(compat_data, "pfx", "drive_c", "windows", "system32")
+        target_file = os.path.join(target_dir, "amdxcffx64.dll")
 
-vdf = Path("$dst/compatibilitytool.vdf")
-if vdf.exists():
-    v = vdf.read_text().replace("$folder", "$(basename "$dst")")
-    v = re.sub(r'("display_name"\s*")([^"]*)(")', r'\1\2 [FSR4 Local]\3', v)
-    vdf.write_text(v)
+        if not os.path.exists(target_dir):
+            os.makedirs(target_dir, exist_ok=True)
+
+        shutil.copy2(fsr_dll_source, target_file)
+
+except Exception as e:
+    sys.stderr.write(f"[FSR4-INJECT-ERROR] {e}\\n")
 EOF
+
+    # Update VDF Name to include [FORCED_FSR4] tag
+    vdf="$dst/compatibilitytool.vdf"
+    if [[ -f "$vdf" ]]; then
+        # 1. Update internal folder reference
+        sed -i "s/$folder/$(basename "$dst")/g" "$vdf"
+
+        # 2. Append tag to existing display name (keeping version info)
+        # Replaces "Name" with "Name [FORCED_FSR4]"
+        sed -i 's/\("display_name"\s*"[^"]*\)"/\1 [FORCED_FSR4]"/g' "$vdf"
+    fi
 
     cleanup_system "$folder"
 
     echo -e "\n[SUCCESS] Build complete for $folder ($cpu_lv)."
-    echo "[INFO] Steam Selection: [FSR4 Local] $(basename "$dst")"
-    echo "[INFO] Launch Options: PROTON_FSR4_UPGRADE=local %command%"
+    echo "[INFO] Steam Selection: ... [FORCED_FSR4]"
+    echo "[INFO] Launch Options: None required (Auto-Injection Active)."
 }
 
 # --- Main Entry ---
