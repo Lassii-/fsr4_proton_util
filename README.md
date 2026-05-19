@@ -6,7 +6,7 @@ It uses runtime injection (`user_settings.py`) to force-copy the FSR4 DLL into t
 
 ## Core Functionality
 
-* **Hardware Probe**: Detects if the CPU supports **x86-64-v4** (AVX-512) or **x86-64-v3** (AVX2) to ensure the optimal Proton build is used.
+* **Hardware Probe**: Detects if the CPU supports **x86-64-v3** (AVX2) to ensure the optimal Proton build is used.
 * **Driver Scraping**: Targets the latest AMD GPU product pages to locate and download full WHQL driver installers.
 * **DLL Extraction**: Recovers `amdxcffx64.dll` from Windows installers for local injection.
 * **Runtime Injection**: Creates a `user_settings.py` script inside Proton that physically overwrites the game's `amdxcffx64.dll` with your local copy every time the game launches.
