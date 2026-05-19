@@ -25,23 +25,14 @@ fi
 # ─────────────────────────────────────────────────────────────────────────
 get_cpu_level() {
     local flags=$(grep -m1 "flags" /proc/cpuinfo)
-    local v4_found=0
     local v3_found=0
-
-    if echo "$flags" | grep -qw "avx512f" && echo "$flags" | grep -qw "avx512bw" && \
-       echo "$flags" | grep -qw "avx512dq" && echo "$flags" | grep -qw "avx512vl" && \
-       echo "$flags" | grep -qw "avx512cd"; then
-        v4_found=1
-    fi
 
     if echo "$flags" | grep -qw "avx2" && echo "$flags" | grep -qw "fma" && \
        echo "$flags" | grep -qw "bmi1" && echo "$flags" | grep -qw "bmi2"; then
         v3_found=1
     fi
 
-    if [[ $v4_found -eq 1 ]]; then
-        echo "v4|Found v4 set: AVX512F, AVX512BW, AVX512DQ, AVX512VL, AVX512CD"
-    elif [[ $v3_found -eq 1 ]]; then
+    if [[ $v3_found -eq 1 ]]; then
         echo "v3|Found v3 set: AVX2, FMA, BMI1, BMI2"
     else
         echo "v2|Fallback: Standard x86-64 detected."
